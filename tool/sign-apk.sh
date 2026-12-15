@@ -19,7 +19,7 @@ echo "Using $apksigner_bin"
 report="$("$apksigner_bin" verify --verbose --print-certs "$out_apk")"
 echo "$report" | grep -E "^Verifies|Verified using|Number of signers|certificate SHA-256"
 for scheme in "v2 scheme (APK Signature Scheme v2)" "v3 scheme (APK Signature Scheme v3)"; do
-  echo "$report" | grep -qF "Verified using $scheme: true" || { echo "::error::missing signature: $scheme"; exit 1; }
+  echo "$report" | grep -qF "Verified using $scheme: true" || { echo "::error::missing signature: $scheme%0A${report//$'\n'/%0A}"; exit 1; }
 done
 
 got_digest="$(echo "$report" | grep -m1 'certificate SHA-256 digest' | awk '{print $NF}')"
