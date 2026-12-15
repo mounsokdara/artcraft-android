@@ -282,7 +282,12 @@ ensure_zig_for_rscode() {
 init_toolchain() {
     check_cargo_ndk
     say 2 "Finding Android SDK and NDK (the builder's own SDK lives in $ROOT/android-sdk)..."
-    TARGET_SDK="${ARTCRAFT_TARGET_SDK:-35}"
+    # An adapter's own target_sdk_version decides which platform has to be installed.
+    local adapter_manifest="$ROOT/adapters/$APP/Cargo.toml" adapter_sdk=""
+    if [[ -f "$adapter_manifest" ]]; then
+        adapter_sdk="$(sed -n 's/^target_sdk_version *= *\([0-9]*\).*/\1/p' "$adapter_manifest")"
+    fi
+    TARGET_SDK="${ARTCRAFT_TARGET_SDK:-${adapter_sdk:-35}}"
     BUILD_TOOLS_VERSION="${ARTCRAFT_BUILD_TOOLS_VERSION:-37.0.0}"
     NDK_VERSION="${ARTCRAFT_NDK_VERSION:-27.2.12479018}"
     SDK="$(find_android_sdk)"
