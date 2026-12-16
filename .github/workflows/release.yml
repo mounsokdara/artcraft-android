@@ -1,0 +1,74 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+      - 'android-v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (e.g. v1.0.0)'
+        required: true
+        type: string
+      apps:
+        description: 'Apps to build (e.g. "photocraft"), or "all"'
+        required: false
+        default: 'all'
+        type: string
+
+concurrency:
+  group: release
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+    secrets: inherit
+
+  publish:
+    name: Sign & Publish
+    needs: [build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: unsigned
+          pattern: '*-apk'
+          merge-multiple: true
+
+      - name: Sign APKs with apksigner
+        env:
+          ks_file: ${{ github.workspace }}/signing/photocraft.jks
+          ks_pass: android
+          key_alias: android
+          key_pass: android
+        run: |
+          mkdir -p signed
+          for apk in unsigned/*.apk; do
+            bash scripts/sign-apk.sh "$apk" "signed/$(basename "$apk")"
+          done
+
+      - name: Publish GitHub Release
+        env:
+          gh_token: ${{ github.token }}
+          tag: ${{ inputs.tag || github.ref_name }}
+        run: |
+          export GH_TOKEN="$gh_token"
+          files=(signed/*.apk)
+          if [[ "$tag" == android-v* ]]; then
+            files=(signed/Artcraft-launcher.apk)
+          fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "${files[@]}" --clobber
+          else
+            gh release create "$tag" "${files[@]}" --target "$GITHUB_SHA" --title "$tag" --generate-notes
+          fi

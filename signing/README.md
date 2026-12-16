@@ -16,7 +16,7 @@ Sign an APK locally (needs the Android SDK build-tools):
 
 ```
 ks_file=signing/photocraft.jks ks_pass=android key_alias=android key_pass=android \
-  bash tool/sign-apk.sh in.apk out.apk
+  bash scripts/sign-apk.sh in.apk out.apk
 ```
 
-In CI, run the **Sign PhotoCraft APK** workflow with the run id of a successful **Build APKs** run.
+In CI, the **Release** workflow (`.github/workflows/release.yml`) builds, signs with this key and publishes. Push a `v*` tag to run it.
