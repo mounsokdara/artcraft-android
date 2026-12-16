@@ -13,14 +13,13 @@ path = "src/gpui_platform.rs"
 doctest = false
 
 [features]
-default = ["multithreaded"]
-multithreaded = ["gpui_web/multithreaded"]
+default = []
 bench-support = ["gpui/bench-support", "gpui_macos/bench-support", "gpui_wgpu/bench-support"]
 font-kit = ["gpui_macos/font-kit"]
 inspector = ["gpui/inspector"]
 test-support = ["gpui/test-support", "gpui_macos/test-support", "gpui_windows/test-support", "gpui_wgpu/test-support"]
 screen-capture = ["gpui/screen-capture", "gpui_macos/screen-capture", "gpui_windows/screen-capture", "gpui_linux/screen-capture"]
-runtime_shaders = ["gpui_macos/runtime_shaders", "gpui_ios/runtime_shaders"]
+runtime_shaders = ["gpui_macos/runtime_shaders"]
 wayland = ["gpui_linux/wayland"]
 x11 = ["gpui_linux/x11"]
 
@@ -31,9 +30,6 @@ gpui = { path = "../../gpui-fast/crates/gpui" }
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_macos = { path = "../../gpui-fast/crates/gpui_apple", package = "gpui_apple" }
 
-[target.'cfg(target_os = "ios")'.dependencies]
-gpui_ios = { git = "https://github.com/longbridge/gpui-fast", rev = "f0a91cf952678e4d205da1ec189b6d134e975bcd" }
-
 [target.'cfg(target_os = "windows")'.dependencies]
 gpui_windows = { path = "../../gpui-fast/crates/gpui_windows" }
 gpui = { path = "../../gpui-fast/crates/gpui", features = ["windows-manifest"] }
@@ -42,11 +38,8 @@ gpui = { path = "../../gpui-fast/crates/gpui", features = ["windows-manifest"] }
 gpui_linux = { path = "../../gpui-fast/crates/gpui_linux" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-gpui_wgpu = { git = "https://github.com/longbridge/gpui-fast", rev = "f0a91cf952678e4d205da1ec189b6d134e975bcd", optional = true }
+gpui_wgpu = { git = "https://github.com/longbridge/gpui-fast", rev = "c606fa619ddeed9fb6b2635a9a3ecba31b70f99e", optional = true, package = "gpui_renderer_wgpu" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 gpui_android = { path = "../gpui_android" }
 
-[target.'cfg(target_family = "wasm")'.dependencies]
-gpui_web = { git = "https://github.com/longbridge/gpui-fast", rev = "f0a91cf952678e4d205da1ec189b6d134e975bcd" }
-console_error_panic_hook = "0.1.7"

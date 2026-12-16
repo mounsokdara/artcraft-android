@@ -1037,6 +1037,64 @@ if [[ -d "$THEMES_DIR" ]] && [[ -n "$(ls -A "$THEMES_DIR" 2>/dev/null)" ]]; then
     cp "$THEMES_DIR"/*.json "$ADAPTER_ASSETS_DIR/coiman-themes/"
     echo "Bundled $(ls -1 "$ADAPTER_ASSETS_DIR/coiman-themes" | wc -l) themes with the app."
 fi
+# Android polish for the mobile UI: keep /sdcard as the default folder name (canonicalize turns it
+# into /storage/emulated/0, whose basename "0" hides the default folder), and retry Git detection
+# while Termux's RUN_COMMAND permission is still being granted after the first frame.
+python3 - "$SRC_ABS/crates/coiman-ide/src/app/mod.rs" "$SRC_ABS/crates/coiman-ide/src/app/project/git_setup.rs" <<'PY'
+from pathlib import Path
+import sys
+mod = Path(sys.argv[1])
+t = mod.read_text()
+old = """        if let Some(path) = start_path {
+            let path = path.canonicalize().map(strip_verbatim).unwrap_or(path);
+            if path.is_dir() {"""
+new = """        if let Some(path) = start_path {
+            // Android: keep the path as given so /sdcard stays /sdcard.
+            #[cfg(target_os = "android")]
+            let path = path;
+            #[cfg(not(target_os = "android"))]
+            let path = path.canonicalize().map(strip_verbatim).unwrap_or(path);
+            if path.is_dir() {"""
+if new in t:
+    print("app/mod.rs: Android start path already uncanonicalized")
+elif t.count(old) == 1:
+    mod.write_text(t.replace(old, new, 1))
+    print("app/mod.rs: Android start path kept as given (/sdcard)")
+else:
+    raise SystemExit(f"app/mod.rs start_path anchor gone (count={t.count(old)})")
+
+setup = Path(sys.argv[2])
+s = setup.read_text()
+old = """    pub(crate) fn pump_git_setup(&mut self, ctx: &egui::Context) {
+        let root = self.git_repo().map(|r| r.root.clone());"""
+new = """    pub(crate) fn pump_git_setup(&mut self, ctx: &egui::Context) {
+        // Android: Termux's RUN_COMMAND permission is granted after the first frame; keep
+        // re-probing every couple of seconds until Git is found.
+        #[cfg(target_os = "android")]
+        if self.git_setup.reading.is_none()
+            && self.git_setup.info.as_ref().is_some_and(|info| info.installed.is_none())
+        {
+            use std::sync::{Mutex, OnceLock};
+            static NEXT_RETRY: OnceLock<Mutex<Option<std::time::Instant>>> = OnceLock::new();
+            let now = std::time::Instant::now();
+            let slot = NEXT_RETRY.get_or_init(|| Mutex::new(None));
+            let mut due = slot.lock().unwrap_or_else(|e| e.into_inner());
+            if due.is_none_or(|at| now >= at) {
+                *due = Some(now + std::time::Duration::from_secs(2));
+                self.git_setup.read_for = None;
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
+        let root = self.git_repo().map(|r| r.root.clone());"""
+if new in s:
+    print("git_setup.rs: Android git retry already present")
+elif s.count(old) == 1:
+    setup.write_text(s.replace(old, new, 1))
+    print("git_setup.rs: Android retries git detection until Termux answers")
+else:
+    raise SystemExit(f"git_setup.rs pump_git_setup anchor gone (count={s.count(old)})")
+PY
+
 # --------------------------------------------------------------------------------------------------
 # The Android shell crate itself: upstream's own coiman-android entry (its lib.rs +
 # outside.rs and Java side), renamed to this app's package, with the builder's Termux
@@ -1056,6 +1114,7 @@ rm -rf "$DEST"
 mkdir -p "$DEST/src" "$DEST/java/com/artcraft/coimanmobile" "$DEST/res" "$DEST/assets"
 cp -f "$SRC_ABS/crates/coiman-android/src/lib.rs" "$DEST/src/lib.rs"
 cp -f "$SRC_ABS/crates/coiman-android/src/outside.rs" "$DEST/src/outside.rs"
+cp -f "$ADAPTER/src/termux.rs" "$DEST/src/termux.rs"
 cp -a "$ADAPTER/assets/." "$DEST/assets/" 2>/dev/null || true
 python3 - "$DEST/src/lib.rs" "$DEST/src/outside.rs" <<'PY'
 from pathlib import Path
@@ -1069,6 +1128,59 @@ for arg in sys.argv[1:]:
     p.write_text(t)
 
 print("coiman-android: package renamed for JNI")
+
+lib = Path(sys.argv[1])
+t = lib.read_text()
+
+# The builder's Termux bridge (same env contract as the tablet port): install the shim env
+# before anything runs tools, the terminal or the explorer.
+if "mod termux;" not in t:
+    anchor = "#[cfg(target_os = \"android\")]\nmod outside;"
+    if anchor not in t:
+        raise SystemExit("coiman-android lib.rs no longer declares mod outside")
+    t = t.replace(anchor, anchor + "\n\n#[cfg(target_os = \"android\")]\nmod termux;", 1)
+
+if "termux::install_env(&app);" not in t:
+    anchor = "    coiman_core::applog::start();\n"
+    if anchor not in t:
+        raise SystemExit("coiman-android lib.rs applog start anchor gone")
+    t = t.replace(anchor, anchor + "    termux::install_env(&app);\n", 1)
+
+# Default opened directory: the shared storage root (/sdcard/) when no project was left open.
+old_start = "    let start = home_dir.map(|home| std::path::PathBuf::from(home).join(\"projects\"));"
+new_start = "    let start = home_dir.map(|_| std::path::PathBuf::from(\"/sdcard\"));"
+if old_start in t:
+    t = t.replace(old_start, new_start, 1)
+elif new_start not in t:
+    raise SystemExit("coiman-android lib.rs default start anchor gone")
+
+# Ask for device storage access at startup (all-files settings on Android 11+, runtime
+# permission before that), like the tablet shell does.
+if "outside::allow_storage(&app);" not in t:
+    anchor = "    outside::set_up(&app);\n"
+    if anchor not in t:
+        raise SystemExit("coiman-android lib.rs outside::set_up anchor gone")
+    t = t.replace(anchor, anchor + "    outside::allow_storage(&app);\n", 1)
+
+lib.write_text(t)
+print("coiman-android lib.rs: Termux env wired, default folder /sdcard, storage access requested")
+
+outside = Path(sys.argv[2])
+o = outside.read_text()
+if "pub fn allow_storage" not in o:
+    anchor = "fn call(env: &mut JNIEnv, activity: &JObject, name: &str) -> jni::errors::Result<()> {"
+    if anchor not in o:
+        raise SystemExit("coiman-android outside.rs call() anchor gone")
+    addition = '''/// Asks Android for access to the device's shared storage (the all-files settings screen on
+/// Android 11+, the runtime permission prompt on older versions).
+pub fn allow_storage(app: &AndroidApp) {
+    let _ = with_activity(app, |env, a| call(env, a, "allowStorage"));
+}
+
+'''
+    o = o.replace(anchor, addition + anchor, 1)
+    outside.write_text(o)
+print("coiman-android outside.rs: allow_storage added")
 PY
 
 # Java side: upstream's CoimanActivity/Outside/JobsService/TypingView, renamed to this app's
@@ -1107,6 +1219,75 @@ for arg in sys.argv[1:]:
     t = t.replace("com.artcraft.coimantablet", "com.artcraft.coimanmobile")
     p.write_text(t)
 print("java: package renamed to com.artcraft.coimanmobile")
+PY
+# Storage access on modern Android: the legacy WRITE_EXTERNAL_STORAGE check is never granted
+# on Android 11+ (manifest maxSdkVersion 29), so Outside must use the all-files toggle
+# (MANAGE_EXTERNAL_STORAGE) there, like the tablet shell's safRequestStoragePermission.
+python3 - "$DEST/java/com/artcraft/coimanmobile/Outside.java" <<'PY'
+from pathlib import Path
+import sys
+
+p = Path(sys.argv[1])
+t = p.read_text()
+
+old_allow = """    /** Asks for access to the device's storage; where Android asks no more, its settings page. */
+    void allow() {
+        if (askedInVain) {
+            Uri app = Uri.fromParts("package", activity.getPackageName(), null);
+            activity.startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, app));
+            return;
+        }
+        activity.requestPermissions(
+                new String[] {Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE},
+                ALLOW);
+    }"""
+new_allow = """    /** Asks for access to the device's storage; where Android asks no more, its settings page. */
+    void allow() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // Android 11+: broad storage access is the "All files access" toggle in settings.
+            if (Environment.isExternalStorageManager()) {
+                return;
+            }
+            try {
+                Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+                intent.setData(Uri.parse("package:" + activity.getPackageName()));
+                activity.startActivity(intent);
+            } catch (Exception e) {
+                try {
+                    activity.startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                } catch (Exception ignored) {
+                }
+            }
+            return;
+        }
+        if (askedInVain) {
+            Uri app = Uri.fromParts("package", activity.getPackageName(), null);
+            activity.startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, app));
+            return;
+        }
+        activity.requestPermissions(
+                new String[] {Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE},
+                ALLOW);
+    }"""
+
+old_allowed = """    private boolean allowed() {
+        return activity.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                == PackageManager.PERMISSION_GRANTED;
+    }"""
+new_allowed = """    private boolean allowed() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return Environment.isExternalStorageManager();
+        }
+        return activity.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                == PackageManager.PERMISSION_GRANTED;
+    }"""
+
+if "isExternalStorageManager" not in t:
+    if old_allow not in t or old_allowed not in t:
+        raise SystemExit("Outside.java allow()/allowed() anchors gone")
+    t = t.replace(old_allow, new_allow, 1).replace(old_allowed, new_allowed, 1)
+    p.write_text(t)
+    print("Outside.java: Android 11+ all-files access for storage()/allow()")
 PY
 cp -a "$SRC_ABS/android/res/." "$DEST/res/"
 

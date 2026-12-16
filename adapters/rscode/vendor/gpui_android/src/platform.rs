@@ -67,6 +67,7 @@ struct AndroidPlatformCallbacks {
 
 impl AndroidPlatform {
     pub fn new(_headless: bool) -> Self {
+        log::info!("stage: AndroidPlatform::new enter");
         let app = ANDROID_APP
             .get()
             .expect("gpui_android::init(app) must be called from android_main before building the platform")
@@ -80,6 +81,7 @@ impl AndroidPlatform {
         let text_system = Arc::new(gpui_wgpu::CosmicTextSystem::new_without_system_fonts(
             "Roboto",
         ));
+        log::info!("stage: AndroidPlatform::new fonts");
         if let Err(error) = text_system.add_fonts(system_fonts()) {
             log::error!("failed to load Android system fonts: {error:#}");
         }
@@ -212,6 +214,52 @@ impl AndroidPlatform {
             window.request_frame(false);
         }
     }
+
+    /// A tap was queued by events.rs: force one frame so GPUI has processed the click and
+    /// installed the focused input handler, then show the soft keyboard if the tap landed on
+    /// that text input (editor, input box, terminal) or hide it for taps on chrome.
+    fn check_pending_soft_input(&self) {
+        let Some(window) = self.window() else {
+            return;
+        };
+        let Some(tap) = window.pending_soft_input_tap.take() else {
+            return;
+        };
+        window.request_frame(true);
+        let hit = window
+            .with_input_handler(|handler| {
+                let Some(selection) = handler.selected_text_range(false) else {
+                    return false;
+                };
+                let Some(bounds) = handler.bounds_for_range(selection.range.clone()) else {
+                    return false;
+                };
+                let (x, y) = (f32::from(tap.x), f32::from(tap.y));
+                let slack_x = 16.0_f32;
+                let slack_y = 12.0_f32;
+                let inside = x >= f32::from(bounds.left()) - slack_x
+                    && x <= f32::from(bounds.right()) + slack_x
+                    && y >= f32::from(bounds.top()) - slack_y
+                    && y <= f32::from(bounds.bottom()) + slack_y;
+                log::info!(
+                    "soft input tap=({x:.1},{y:.1}) bounds=({:.1},{:.1})-({:.1},{:.1}) hit={inside}",
+                    f32::from(bounds.left()),
+                    f32::from(bounds.top()),
+                    f32::from(bounds.right()),
+                    f32::from(bounds.bottom())
+                );
+                inside
+            })
+            .unwrap_or_else(|| {
+                log::info!("soft input tap=({:.1},{:.1}) no input handler", f32::from(tap.x), f32::from(tap.y));
+                false
+            });
+        if hit {
+            self.app.show_soft_input(true);
+        } else {
+            self.app.hide_soft_input(false);
+        }
+    }
 }
 
 fn system_fonts() -> Vec<Cow<'static, [u8]>> {
@@ -243,6 +291,106 @@ fn system_fonts() -> Vec<Cow<'static, [u8]>> {
     fonts
 }
 
+/// Blocks the calling (background) thread on the activity's SAF picker host
+/// (the generated RSCodeActivity `safRequest*WithAccess` entry points, results
+/// as JSON via `safPoll`) and returns the picked real paths, `None` on cancel.
+fn saf_prompt(
+    app: &AndroidApp,
+    kind: &str,
+    multiple: bool,
+    suggested: &str,
+) -> Result<Option<Vec<PathBuf>>> {
+    use jni::{
+        objects::{JObject, JString, JValue, JValueOwned},
+        JavaVM,
+    };
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    static NEXT_ID: AtomicI64 = AtomicI64::new(1);
+    let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
+    let vm_ptr = app.vm_as_ptr();
+    let act_ptr = app.activity_as_ptr();
+    if vm_ptr.is_null() || act_ptr.is_null() {
+        anyhow::bail!("Android activity unavailable for file picker");
+    }
+    let vm = unsafe { JavaVM::from_raw(vm_ptr as *mut jni::sys::JavaVM) }?;
+    let mut env = vm.attach_current_thread()?;
+    // activity_as_ptr() is the activity jobject global ref itself (android-activity's
+    // NativeActivityGlue keeps a Global<JObject>), not an ANativeActivity*.
+    let activity = std::mem::ManuallyDrop::new(unsafe { JObject::from_raw(act_ptr as jni::sys::jobject) });
+    log::info!("saf_prompt kind={kind} id={id} vm={vm_ptr:?} act={act_ptr:?}");
+    match kind {
+        "folder" => {
+            env.call_method(
+                &*activity,
+                "safRequestFolderWithAccess",
+                "(J)V",
+                &[JValue::Long(id)],
+            )?;
+        }
+        "save" => {
+            let name = env.new_string(suggested)?;
+            env.call_method(
+                &*activity,
+                "safRequestSaveWithAccess",
+                "(JLjava/lang/String;)V",
+                &[JValue::Long(id), JValue::Object(&name)],
+            )?;
+        }
+        _ => {
+            env.call_method(
+                &*activity,
+                "safRequestOpenWithAccess",
+                "(JZ)V",
+                &[
+                    JValue::Long(id),
+                    JValue::Bool(if multiple { 1 } else { 0 }),
+                ],
+            )?;
+        }
+    }
+    log::info!("saf_prompt kind={kind} id={id} requested, polling safPoll");
+    loop {
+        let out = env.call_method(&*activity, "safPoll", "()Ljava/lang/String;", &[])?;
+        if let JValueOwned::Object(obj) = out {
+            if !obj.is_null() {
+                let text = env
+                    .get_string(&JString::from(obj))?
+                    .to_string_lossy()
+                    .into_owned();
+                let value: serde_json::Value = serde_json::from_str(&text)?;
+                if value.get("id").and_then(|v| v.as_i64()) != Some(id) {
+                    continue;
+                }
+                return match value.get("status").and_then(|v| v.as_str()) {
+                    Some("ok") => {
+                        let mut paths = Vec::new();
+                        if let Some(arr) = value.get("paths").and_then(|v| v.as_array()) {
+                            paths.extend(
+                                arr.iter()
+                                    .filter_map(|p| p.as_str())
+                                    .map(PathBuf::from),
+                            );
+                        } else if let Some(p) = value.get("path").and_then(|v| v.as_str()) {
+                            paths.push(PathBuf::from(p));
+                        }
+                        Ok(if paths.is_empty() { None } else { Some(paths) })
+                    }
+                    Some("cancel") => Ok(None),
+                    _ => Err(anyhow::anyhow!(
+                        "{}",
+                        value
+                            .get("message")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("Android file picker error")
+                    )),
+                };
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 impl Platform for AndroidPlatform {
     fn background_executor(&self) -> BackgroundExecutor {
         self.background_executor.clone()
@@ -268,6 +416,7 @@ impl Platform for AndroidPlatform {
                 }
                 self.drain_main_runnables();
                 self.maybe_request_frame();
+                self.check_pending_soft_input();
             });
         }
         let mut callbacks = self.callbacks.borrow_mut();
@@ -310,6 +459,15 @@ impl Platform for AndroidPlatform {
         handle: AnyWindowHandle,
         params: WindowParams,
     ) -> anyhow::Result<Box<dyn PlatformWindow>> {
+        // One ANativeWindow per activity: a second surface on it fails creation with
+        // ERROR_NATIVE_WINDOW_IN_USE_KHR while the first window's surface lives. The
+        // relaunch path (open folder / reload) removes the old GPUI window and opens
+        // the new one here, but this platform's active_window Rc would keep the old
+        // renderer (and its surface) alive until after creation. Release it first.
+        let old_window = self.active_window.borrow_mut().take();
+        if let Some((_, old_inner)) = old_window {
+            old_inner.state.borrow_mut().renderer.unconfigure_surface();
+        }
         let window = AndroidWindow::new(
             handle,
             params,
@@ -344,26 +502,38 @@ impl Platform for AndroidPlatform {
 
     fn prompt_for_paths(
         &self,
-        _options: PathPromptOptions,
+        options: PathPromptOptions,
     ) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>> {
         let (tx, rx) = oneshot::channel();
-        tx.send(Err(anyhow::anyhow!(
-            "prompt_for_paths is not supported on Android"
-        )))
-        .ok();
+        let app = self.app.clone();
+        let multiple = options.multiple;
+        let kind = if options.directories { "folder" } else { "open" };
+        std::thread::spawn(move || {
+            let _ = tx.send(saf_prompt(&app, kind, multiple, ""));
+        });
         rx
     }
 
     fn prompt_for_new_path(
         &self,
         _directory: &Path,
-        _suggested_name: Option<&str>,
+        suggested_name: Option<&str>,
     ) -> oneshot::Receiver<Result<Option<PathBuf>>> {
         let (tx, rx) = oneshot::channel();
-        tx.send(Err(anyhow::anyhow!(
-            "prompt_for_new_path is not supported on Android"
-        )))
-        .ok();
+        let app = self.app.clone();
+        let suggested = suggested_name.unwrap_or("untitled").to_owned();
+        std::thread::spawn(move || {
+            let result = saf_prompt(&app, "save", false, &suggested).map(|paths| {
+                paths.and_then(|mut paths| {
+                    if paths.is_empty() {
+                        None
+                    } else {
+                        Some(paths.remove(0))
+                    }
+                })
+            });
+            let _ = tx.send(result);
+        });
         rx
     }
 

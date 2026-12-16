@@ -85,6 +85,9 @@ pub(crate) struct AndroidWindowInner {
     pub(crate) click_state: RefCell<ClickState>,
     pub(crate) surface_configured: Cell<bool>,
     pub(crate) appearance: Cell<WindowAppearance>,
+    /// Tap position waiting for the next frame's input handler, to decide whether to
+    /// show or hide the soft keyboard.
+    pub(crate) pending_soft_input_tap: Cell<Option<Point<Pixels>>>,
     pending_physical_size: Cell<Option<Size<DevicePixels>>>,
 }
 
@@ -125,6 +128,7 @@ impl AndroidWindow {
         let physical_size = raw_window.physical_size();
         let scale = scale_factor(&app);
 
+        log::info!("stage: AndroidWindow WgpuRenderer::new enter");
         let renderer = WgpuRenderer::new(
             gpu_context.clone(),
             &raw_window,
@@ -158,6 +162,7 @@ impl AndroidWindow {
             click_state: RefCell::new(ClickState::default()),
             surface_configured: Cell::new(true),
             appearance: Cell::new(appearance),
+            pending_soft_input_tap: Cell::new(None),
             pending_physical_size: Cell::new(None),
         });
 

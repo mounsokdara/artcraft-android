@@ -21,7 +21,6 @@ test_android_fixes.py; the NoteCraft check runs prepare.sh against a stub tree.
 
 import shutil
 import subprocess
-import sys
 import tempfile
 import tomllib
 from pathlib import Path

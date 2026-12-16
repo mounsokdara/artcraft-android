@@ -16,6 +16,9 @@ use std::time::Instant;
 const TOUCH_SLOP: f32 = 8.0;
 const DOUBLE_TAP_MILLIS: u128 = 400;
 const DOUBLE_TAP_DISTANCE: f32 = 16.0;
+/// Hold time (ms) before a stationary finger turns into a mouse drag (text selection)
+/// instead of a scroll.
+const LONG_PRESS_MILLIS: u128 = 500;
 
 pub(crate) struct ClickState {
     last_position: Point<Pixels>,
@@ -65,10 +68,13 @@ pub(crate) enum TouchGesture {
     Pending {
         start: Point<Pixels>,
         last: Point<Pixels>,
+        started: Instant,
     },
     Scrolling {
         last: Point<Pixels>,
     },
+    /// A long press started a mouse drag (text selection); moves extend the selection.
+    Selecting,
 }
 
 pub(crate) fn handle_input_event(
@@ -91,14 +97,38 @@ pub(crate) fn handle_input_event(
                     *gesture = TouchGesture::Pending {
                         start: position,
                         last: position,
+                        started: Instant::now(),
                     };
                 }
                 MotionAction::Move => match gesture {
-                    TouchGesture::Pending { start, last } => {
+                    TouchGesture::Pending { start, last, started } => {
                         let moved = ((f32::from(position.x) - f32::from(start.x)).powi(2)
                             + (f32::from(position.y) - f32::from(start.y)).powi(2))
                         .sqrt();
-                        if moved > TOUCH_SLOP {
+                        if started.elapsed().as_millis() >= LONG_PRESS_MILLIS {
+                            // A stationary long press becomes a mouse drag so the
+                            // editor selects text under the finger. Once the hold has
+                            // elapsed, even a large first move selects rather than scrolls.
+                            let anchor = *start;
+                            window.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                                position: anchor,
+                                pressed_button: None,
+                                modifiers: Modifiers::default(),
+                            }));
+                            window.dispatch_input(PlatformInput::MouseDown(MouseDownEvent {
+                                button: MouseButton::Left,
+                                position: anchor,
+                                modifiers: Modifiers::default(),
+                                click_count: 1,
+                                first_mouse: false,
+                            }));
+                            window.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                                position,
+                                pressed_button: Some(MouseButton::Left),
+                                modifiers: Modifiers::default(),
+                            }));
+                            *gesture = TouchGesture::Selecting;
+                        } else if moved > TOUCH_SLOP {
                             let delta = point(position.x - last.x, position.y - last.y);
                             let anchor = *start;
                             *gesture = TouchGesture::Scrolling { last: position };
@@ -124,6 +154,13 @@ pub(crate) fn handle_input_event(
                             source: ScrollSource::Touch,
                         }));
                     }
+                    TouchGesture::Selecting => {
+                        window.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                            position,
+                            pressed_button: Some(MouseButton::Left),
+                            modifiers: Modifiers::default(),
+                        }));
+                    }
                     TouchGesture::None => {}
                 },
                 MotionAction::Up => match std::mem::take(gesture) {
@@ -147,13 +184,10 @@ pub(crate) fn handle_input_event(
                             modifiers: Modifiers::default(),
                             click_count,
                         }));
-                        // Mobile keyboard UX: a tap summons the IME when an
-                        // editable has focus after the click lands; dismissal
-                        // then sticks until the next tap (set_input_handler
-                        // deliberately never requests the keyboard).
-                        if window.state.borrow().input_handler.is_some() {
-                            app.show_soft_input(true);
-                        }
+                        // The click's focus and input handler are installed by GPUI while
+                        // the next frame draws; window.draw decides whether the tap landed
+                        // on a text input and shows or hides the soft keyboard there.
+                        window.pending_soft_input_tap.set(Some(start));
                     }
                     TouchGesture::Scrolling { .. } => {
                         window.dispatch_input(PlatformInput::Scroll(ScrollEvent {
@@ -162,6 +196,14 @@ pub(crate) fn handle_input_event(
                             modifiers: Modifiers::default(),
                             touch_phase: TouchPhase::Ended,
                             source: ScrollSource::Touch,
+                        }));
+                    }
+                    TouchGesture::Selecting => {
+                        window.dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
+                            button: MouseButton::Left,
+                            position,
+                            modifiers: Modifiers::default(),
+                            click_count: 1,
                         }));
                     }
                     TouchGesture::None => {}
@@ -174,6 +216,13 @@ pub(crate) fn handle_input_event(
                             modifiers: Modifiers::default(),
                             touch_phase: TouchPhase::Ended,
                             source: ScrollSource::Touch,
+                        }));
+                    } else if matches!(gesture, TouchGesture::Selecting) {
+                        window.dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
+                            button: MouseButton::Left,
+                            position,
+                            modifiers: Modifiers::default(),
+                            click_count: 1,
                         }));
                     }
                     *gesture = TouchGesture::None;
