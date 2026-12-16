@@ -29,7 +29,7 @@ jobs:
     secrets: inherit
 
   publish:
-    name: Sign & Publish
+    name: Publish
     needs: [build]
     runs-on: ubuntu-latest
     permissions:
@@ -41,21 +41,9 @@ jobs:
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          path: unsigned
+          path: signed
           pattern: '*-apk'
           merge-multiple: true
-
-      - name: Sign APKs with apksigner
-        env:
-          ks_file: ${{ github.workspace }}/signing/photocraft.jks
-          ks_pass: android
-          key_alias: android
-          key_pass: android
-        run: |
-          mkdir -p signed
-          for apk in unsigned/*.apk; do
-            bash scripts/sign-apk.sh "$apk" "signed/$(basename "$apk")"
-          done
 
       - name: Publish GitHub Release
         env:

@@ -19,4 +19,4 @@ ks_file=signing/photocraft.jks ks_pass=android key_alias=android key_pass=androi
   bash scripts/sign-apk.sh in.apk out.apk
 ```
 
-In CI, the **Release** workflow (`.github/workflows/release.yml`) builds, signs with this key and publishes. Push a `v*` tag to run it.
+In CI, the **Build APKs** workflow (`.github/workflows/build.yml`) signs every APK with this key. The **Release** workflow publishes them when you push a `v*` tag.

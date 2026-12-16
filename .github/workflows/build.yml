@@ -355,6 +355,20 @@ jobs:
           fi
           sccache --show-stats || true
 
+      - name: Sign APK with apksigner
+        env:
+          ks_file: ${{ github.workspace }}/signing/photocraft.jks
+          ks_pass: android
+          key_alias: android
+          key_pass: android
+        run: |
+          signed_dir="$(mktemp -d)"
+          for apk in output/*.apk; do
+            out_apk="$signed_dir/$(basename "$apk")"
+            bash scripts/sign-apk.sh "$apk" "$out_apk"
+            mv "$out_apk" "$apk"
+          done
+
       - name: Verify built APK integrity
         env:
           APP_NAME: ${{ matrix.app }}
@@ -540,6 +554,20 @@ jobs:
           mkdir -p ./output
           cp "$BUILT_APK" ./output/Artcraft-launcher.apk
           echo "APK_VERSION=${APK_VERSION}" >> $GITHUB_ENV
+
+      - name: Sign APK with apksigner
+        env:
+          ks_file: ${{ github.workspace }}/signing/photocraft.jks
+          ks_pass: android
+          key_alias: android
+          key_pass: android
+        run: |
+          signed_dir="$(mktemp -d)"
+          for apk in output/*.apk; do
+            out_apk="$signed_dir/$(basename "$apk")"
+            bash scripts/sign-apk.sh "$apk" "$out_apk"
+            mv "$out_apk" "$apk"
+          done
 
       - name: Upload Launcher APK artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
