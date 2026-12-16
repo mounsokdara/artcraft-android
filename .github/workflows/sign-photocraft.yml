@@ -40,7 +40,12 @@ jobs:
         env:
           gh_token: ${{ github.token }}
         run: |
-          GH_TOKEN="$gh_token" gh release create "photocraft-android16-${{ inputs.run_id }}" \
-            signed/PhotoCraft-android16-signed.apk \
-            --title "PhotoCraft (Android 16)" \
-            --notes "PhotoCraft with Android 16 (API 36) support, signed with the public keystore in signing/ (see signing/README.md)."
+          export GH_TOKEN="$gh_token"
+          tag="photocraft-android16-${{ inputs.run_id }}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" signed/PhotoCraft-android16-signed.apk --clobber
+          else
+            gh release create "$tag" signed/PhotoCraft-android16-signed.apk \
+              --title "PhotoCraft (Android 16)" \
+              --notes "PhotoCraft with Android 16 (API 36) support, signed with the public keystore in signing/ (see signing/README.md)."
+          fi
