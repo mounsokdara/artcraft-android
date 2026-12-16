@@ -643,6 +643,21 @@ jobs:
           fi
           echo "All $VALID_COUNT expected APKs built and validated successfully. Proceeding with release."
 
+      - name: Sign release APKs
+        if: steps.check_apks.outputs.has_apks == 'true' && (startsWith(github.ref, 'refs/tags/') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release v')))
+        env:
+          ks_file: ${{ github.workspace }}/signing/photocraft.jks
+          ks_pass: android
+          key_alias: android
+          key_pass: android
+        run: |
+          signed_dir="$(mktemp -d)"
+          for apk in all-apks/*.apk; do
+            out_apk="$signed_dir/$(basename "$apk")"
+            bash tool/sign-apk.sh "$apk" "$out_apk"
+            mv "$out_apk" "$apk"
+          done
+
       - name: Upload all APKs combined artifact
         if: steps.check_apks.outputs.has_apks == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
