@@ -1349,14 +1349,14 @@ fn device_is_high_density(app: &AndroidApp) -> Option<bool> {
 fn device_scale_pending(dir: &Path) -> bool {
     // Check only: the marker is written after the bootstrapped scale has been saved, so a
     // launch that dies in between retries the bootstrap instead of losing the scale forever.
-    !fs::read_to_string(dir.join("device_class")).ok().is_some_and(|saved| saved.trim() == "scaled")
+    !fs::read_to_string(dir.join("device_class")).ok().is_some_and(|saved| saved.trim() == "phone")
 }
 
 #[cfg(target_os = "android")]
 fn mark_device_scaled(dir: &Path) {
     let path = dir.join("device_class");
     let temporary = path.with_extension("tmp");
-    if let Err(error) = fs::create_dir_all(dir).and_then(|()| fs::write(&temporary, b"scaled")).and_then(|()| fs::rename(&temporary, &path)) {
+    if let Err(error) = fs::create_dir_all(dir).and_then(|()| fs::write(&temporary, b"phone")).and_then(|()| fs::rename(&temporary, &path)) {
         log::warn!("settings: {}: {error}", path.display());
     }
 }
@@ -1497,14 +1497,9 @@ fn android_main(android_app: AndroidApp) {
             if let Some(rx) = control_rx {
                 app = app.with_control(rx);
             }
-            // A high-density screen gets the app's 150 % UI scale; every other screen keeps its own
-            // default, Auto. Applied once (`device_scale_first_time`), which covers a first launch
-            // and an upgrade from a build without this bootstrap; a user who sets the scale by hand
-            // keeps it, since the sidecar already says it was applied. The app saves it through
-            // `save_prefs` on its normal schedule.
             let class_dir = prefs_path.parent().unwrap_or_else(|| Path::new("."));
             if device_is_high_density(&app_bridge.app) == Some(true) && device_scale_pending(class_dir) {
-                let _ = app.session.execute("prefs.set", serde_json::json!({"values": {"interface.uiScale": "150"}}));
+                let _ = app.session.execute("prefs.set", serde_json::json!({"values": {"interface.uiScale": "auto", "workspace.enableNarrowOptionsBar": true}}));
                 app.flush_persistence();
                 mark_device_scaled(class_dir);
             }

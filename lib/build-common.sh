@@ -199,10 +199,10 @@ checkout_app_source
 # 4. Source repairs and modifications
 python3 "$ROOT/lib/upstream_patches.py" "$ROOT/$SRC" "$APP" "$TITLE"
 bash "$ROOT/lib/scrolling.sh" "$ROOT/$SRC" "$APP" "$TITLE"
-bash "$ROOT/lib/subcraft.sh" "$ROOT/$SRC" "$APP" "$TITLE"
 bash "$ROOT/lib/topbar_modifiers.sh" "$ROOT/$SRC" "$APP" "$TITLE" "$NO_BUTTONS"
 bash "$ROOT/lib/about_dialog.sh" "$ROOT/$SRC" "$APP" "$TITLE"
 bash "$ROOT/lib/fullscreen_toggle.sh" --patch-src "$ROOT/$SRC" "$APP" "$TITLE"
+python3 "$ROOT/lib/phone_layout.py" "$ROOT/$SRC"
 
 # 5. Generate or prepare NativeActivity launcher
 ANDROID_DIR="$ROOT/$SRC/apps/$APP-android"
@@ -270,7 +270,7 @@ PY
         fi
     fi
 else
-    python3 "$ROOT/lib/launcher_generator.py" "$ROOT" "$ROOT/$SRC" "$APP" "$TITLE" "$TARGET_SDK" "$APPNAME" "$PACKAGENAME" "$APPICON" "$NO_BUTTONS"
+    fail "Only PhotoCraft is supported."
 fi
 
 # Install UpdateChecker and ArtCraftIme

@@ -4,17 +4,11 @@ on:
   push:
     tags:
       - 'v*'
-      - 'android-v*'
   workflow_dispatch:
     inputs:
       tag:
         description: 'Release tag to publish (e.g. v1.0.0)'
         required: true
-        type: string
-      apps:
-        description: 'Apps to build (e.g. "photocraft"), or "all"'
-        required: false
-        default: 'all'
         type: string
 
 concurrency:
@@ -52,9 +46,6 @@ jobs:
         run: |
           export GH_TOKEN="$gh_token"
           files=(signed/*.apk)
-          if [[ "$tag" == android-v* ]]; then
-            files=(signed/Artcraft-launcher.apk)
-          fi
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" "${files[@]}" --clobber
           else
