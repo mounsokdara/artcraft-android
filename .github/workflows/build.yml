@@ -138,3 +138,16 @@ jobs:
             tail -n 150 logs/*.log
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Annotate compile errors
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import re
+          text = open("logs/photocraft-build.log", errors="replace").read()
+          blocks = re.findall(r"(?m)^error(?:\[E\d+\])?:.*(?:\n(?!error|warning|\n).*){0,24}", text)
+          for block in blocks[:6]:
+              print("::error::" + block.replace("%", "%25").replace("\r", "").replace("\n", "%0A"))
+          if not blocks:
+              print("::error::" + text[-3000:].replace("%", "%25").replace("\n", "%0A"))
+          PY
