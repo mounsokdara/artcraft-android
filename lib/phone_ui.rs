@@ -125,12 +125,16 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut Ui, home: bool) {
         state.sheet = None;
     }
     let colors = palette(ui);
+    let content = ctx.content_rect();
+    let wide = content.width() > content.height() * 1.15;
     let bar_frame = || egui::Frame::new().fill(colors.fill).inner_margin(Margin::symmetric(4, 2));
 
     if !home {
-        egui::Panel::bottom("phone_tools").resizable(false).frame(bar_frame()).show(ui, |ui| {
-            tool_strip(app, ui, &mut state);
-        });
+        if !wide {
+            egui::Panel::bottom("phone_tools").resizable(false).frame(bar_frame()).show(ui, |ui| {
+                tool_strip(app, ui, &mut state, false);
+            });
+        }
         egui::Panel::bottom("phone_options").resizable(false).frame(bar_frame()).show(ui, |ui| {
             crate::panels::options_bar(app, ui);
         });
@@ -150,6 +154,11 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut Ui, home: bool) {
     egui::Panel::top("phone_top").resizable(false).exact_size(52.0).frame(bar_frame()).show(ui, |ui| {
         top_bar(app, ui, &mut state, home);
     });
+    if !home && wide {
+        egui::Panel::left("phone_rail").resizable(false).exact_size(68.0).frame(bar_frame()).show(ui, |ui| {
+            tool_strip(app, ui, &mut state, true);
+        });
+    }
     crate::canvas::document_area(app, ui);
     toast(app, &ctx, &mut state);
     if state.menu {
@@ -194,22 +203,49 @@ fn top_bar(app: &mut PhotocraftApp, ui: &mut Ui, state: &mut PhoneState, home: b
     });
 }
 
-fn tool_strip(app: &mut PhotocraftApp, ui: &mut Ui, state: &mut PhoneState) {
+fn color_chip(app: &PhotocraftApp, ui: &mut Ui, state: &mut PhoneState) {
+    let to_color = |c: [f32; 4]| Color32::from_rgb((c[0] * 255.0).round() as u8, (c[1] * 255.0).round() as u8, (c[2] * 255.0).round() as u8);
+    let tools = &app.session.tools;
+    let line = palette(ui).line;
+    let painter = ui.painter().clone();
+    let (rect, _) = ui.allocate_exact_size(vec2(60.0, 56.0), Sense::hover());
+    let back = Rect::from_center_size(rect.center() + vec2(8.0, 6.0), vec2(22.0, 22.0));
+    painter.rect_filled(back, CornerRadius::same(5), to_color(tools.background));
+    painter.rect_stroke(back, CornerRadius::same(5), egui::Stroke::new(1.0, line), egui::StrokeKind::Inside);
+    let front = rect.center() - vec2(5.0, 4.0);
+    painter.circle_filled(front, 12.0, to_color(tools.foreground));
+    painter.circle_stroke(front, 12.0, egui::Stroke::new(1.5, line));
+    if ui.interact(rect, ui.id().with("color_chip"), Sense::click()).clicked() {
+        state.sheet = if state.sheet == Some("color") { None } else { Some("color") };
+    }
+}
+
+fn tool_strip(app: &mut PhotocraftApp, ui: &mut Ui, state: &mut PhoneState, vertical: bool) {
     let current = crate::tool_memory::selected(app);
     let mut picked = None;
-    egui::ScrollArea::horizontal().id_salt("phone_tool_strip").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            for (tool, label) in quick_tools() {
-                if tile(ui, label, vec2(60.0, 56.0), crate::icons::tool_icon(tool), label, current == tool, true) {
-                    picked = Some(tool);
-                }
+    let size = vec2(if vertical { 64.0 } else { 60.0 }, 56.0);
+    let mut items = |ui: &mut Ui| {
+        ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
+        color_chip(app, ui, state);
+        for (tool, label) in quick_tools() {
+            if tile(ui, label, size, crate::icons::tool_icon(tool), label, current == tool, true) {
+                picked = Some(tool);
             }
-            if tile(ui, "all_tools", vec2(60.0, 56.0), IconId::new("more"), "All", state.sheet == Some("tools"), true) {
-                state.sheet = if state.sheet == Some("tools") { None } else { Some("tools") };
-            }
+        }
+        if tile(ui, "all_tools", size, IconId::new("more"), "All", state.sheet == Some("tools"), true) {
+            state.sheet = if state.sheet == Some("tools") { None } else { Some("tools") };
+        }
+    };
+    let hidden = egui::scroll_area::ScrollBarVisibility::AlwaysHidden;
+    if vertical {
+        egui::ScrollArea::vertical().id_salt("phone_tool_rail").scroll_bar_visibility(hidden).show(ui, |ui| {
+            ui.vertical(|ui| items(ui));
         });
-    });
+    } else {
+        egui::ScrollArea::horizontal().id_salt("phone_tool_strip").scroll_bar_visibility(hidden).show(ui, |ui| {
+            ui.horizontal(|ui| items(ui));
+        });
+    }
     if let Some(tool) = picked {
         crate::tool_memory::select(app, tool);
     }
