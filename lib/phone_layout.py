@@ -85,6 +85,61 @@ replace_once(
     "        right_end(ui, searching, &workspaces, &mut ends);\n    });\n    }\n",
 )
 
+# The desktop furniture inside the document area has no place on a phone: the tab strip, the zoom/size
+# strip and the scroll bars (the app bar shows the title, pinch and drag move the canvas).
+replace_once(
+    "canvas/document_area.rs",
+    "    let opening = !app.jobs.opens.is_empty();\n",
+    """    let opening = !app.jobs.opens.is_empty();
+    #[cfg(target_os = "android")]
+    let hide_tabs = crate::phone_ui::active(ui.ctx());
+    #[cfg(not(target_os = "android"))]
+    let hide_tabs = false;
+""",
+)
+replace_once("canvas/document_area.rs", "        if has_tabs {\n            panel = panel.tabs(", "        if has_tabs && !hide_tabs {\n            panel = panel.tabs(")
+replace_once(
+    "panels/status_bar.rs",
+    "    if !normal_body || !app.ui.panels.status_bar || app.home_screen_up() || uses_shell_slot(app) {\n",
+    """    #[cfg(target_os = "android")]
+    let phone = crate::phone_ui::active(ui.ctx());
+    #[cfg(not(target_os = "android"))]
+    let phone = false;
+    if phone || !normal_body || !app.ui.panels.status_bar || app.home_screen_up() || uses_shell_slot(app) {
+""",
+)
+replace_once(
+    "canvas/document_display.rs",
+    "    if app.ui.view.hides_chrome() { 0.0 } else { craft::ui::runtime::env::Env::of(ui).tokens.tokens().size.icon.md }",
+    "    if app.ui.view.hides_chrome() || phone_without_bars(ui) { 0.0 } else { craft::ui::runtime::env::Env::of(ui).tokens.tokens().size.icon.md }",
+)
+replace_once(
+    "canvas/document_display.rs",
+    "    if !app.ui.view.hides_chrome() {\n        let thickness = scroll_bar_thickness(app, ui);",
+    "    if !app.ui.view.hides_chrome() && !phone_without_bars(ui) {\n        let thickness = scroll_bar_thickness(app, ui);",
+)
+display_rs = ui_dir / "canvas/document_display.rs"
+display_text = display_rs.read_text(encoding="utf-8")
+if "fn phone_without_bars" not in display_text:
+    display_rs.write_text(
+        display_text
+        + """
+/// Whether the phone layout runs: it has no scroll bars along the canvas.
+fn phone_without_bars(ui: &egui::Ui) -> bool {
+    #[cfg(target_os = "android")]
+    {
+        crate::phone_ui::active(ui.ctx())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = ui;
+        false
+    }
+}
+""",
+        encoding="utf-8",
+    )
+
 lib_rs = ui_dir / "lib.rs"
 lib_text = lib_rs.read_text(encoding="utf-8")
 if "mod phone_ui;" not in lib_text:

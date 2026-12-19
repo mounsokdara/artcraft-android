@@ -6,6 +6,7 @@ use craft::behavior::IconId;
 use craft::ui::contract::Show as _;
 use craft::ui::display::Icon;
 use craft::ui::primitives::IconSpec;
+use craft::ui::runtime::env::Env;
 use egui::{Align, Align2, Color32, CornerRadius, FontId, Id, Layout, Margin, Rect, Sense, Ui, pos2, vec2};
 use serde_json::json;
 
@@ -19,6 +20,7 @@ struct PhoneState {
 
 struct Palette {
     fill: Color32,
+    panel: Color32,
     accent: Color32,
     text: Color32,
     weak: Color32,
@@ -30,13 +32,16 @@ pub(crate) fn active(ctx: &egui::Context) -> bool {
 }
 
 fn palette(ui: &Ui) -> Palette {
-    let visuals = ui.visuals();
+    let env = Env::of(ui);
+    let color = &env.tokens.color;
+    let px = |value: [u8; 4]| Color32::from_rgba_unmultiplied(value[0], value[1], value[2], value[3]);
     Palette {
-        fill: visuals.panel_fill,
-        accent: visuals.selection.bg_fill,
-        text: visuals.text_color(),
-        weak: visuals.weak_text_color(),
-        line: visuals.widgets.noninteractive.bg_stroke.color,
+        fill: px(color.surface.chrome.0),
+        panel: px(color.surface.panel.0),
+        accent: px(color.accent.solid.0),
+        text: px(color.text.normal.0),
+        weak: px(color.text.muted.0),
+        line: px(color.line.divider.0),
     }
 }
 
@@ -136,13 +141,14 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut Ui, home: bool) {
             });
         }
         egui::Panel::bottom("phone_options").resizable(false).frame(bar_frame()).show(ui, |ui| {
+            ui.set_min_height(44.0);
             crate::panels::options_bar(app, ui);
         });
         if let Some(sheet_id) = state.sheet {
             let limit = (ctx.content_rect().height() * 0.7).max(240.0);
             let start = (ctx.content_rect().height() * 0.42).clamp(220.0, limit);
             let frame = egui::Frame::new()
-                .fill(colors.fill)
+                .fill(colors.panel)
                 .stroke(egui::Stroke::new(1.0, colors.line))
                 .corner_radius(CornerRadius { nw: 18, ne: 18, sw: 0, se: 0 })
                 .inner_margin(Margin::symmetric(4, 4));
@@ -173,6 +179,7 @@ fn top_bar(app: &mut PhotocraftApp, ui: &mut Ui, state: &mut PhoneState, home: b
     let can_undo = crate::menus::is_enabled(app, "edit.undo");
     let can_redo = crate::menus::is_enabled(app, "edit.redo");
     let title = crate::panels::title_bar::title_text(app);
+    let ink = palette(ui).text;
     let right_slots = if home { 0.0 } else { 4.0 };
     let title_width = (ui.available_width() - 48.0 - right_slots * 46.0 - 8.0).max(40.0);
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
@@ -181,7 +188,7 @@ fn top_bar(app: &mut PhotocraftApp, ui: &mut Ui, state: &mut PhoneState, home: b
             state.menu = !state.menu;
         }
         ui.allocate_ui_with_layout(vec2(title_width, 48.0), Layout::left_to_right(Align::Center), |ui| {
-            ui.add(egui::Label::new(egui::RichText::new(title).size(16.0).strong()).truncate());
+            ui.add(egui::Label::new(egui::RichText::new(title).size(16.0).strong().color(ink)).truncate());
         });
         if home {
             return;
@@ -220,30 +227,41 @@ fn color_chip(app: &PhotocraftApp, ui: &mut Ui, state: &mut PhoneState) {
     }
 }
 
+fn tool_tiles(ui: &mut Ui, state: &mut PhoneState, current: Tool, size: egui::Vec2) -> Option<Tool> {
+    ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
+    let mut picked = None;
+    for (tool, label) in quick_tools() {
+        if tile(ui, label, size, crate::icons::tool_icon(tool), label, current == tool, true) {
+            picked = Some(tool);
+        }
+    }
+    if tile(ui, "all_tools", size, IconId::new("more"), "All", state.sheet == Some("tools"), true) {
+        state.sheet = if state.sheet == Some("tools") { None } else { Some("tools") };
+    }
+    picked
+}
+
 fn tool_strip(app: &mut PhotocraftApp, ui: &mut Ui, state: &mut PhoneState, vertical: bool) {
     let current = crate::tool_memory::selected(app);
-    let mut picked = None;
-    let size = vec2(if vertical { 64.0 } else { 60.0 }, 56.0);
-    let mut items = |ui: &mut Ui| {
-        ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
-        color_chip(app, ui, state);
-        for (tool, label) in quick_tools() {
-            if tile(ui, label, size, crate::icons::tool_icon(tool), label, current == tool, true) {
-                picked = Some(tool);
-            }
-        }
-        if tile(ui, "all_tools", size, IconId::new("more"), "All", state.sheet == Some("tools"), true) {
-            state.sheet = if state.sheet == Some("tools") { None } else { Some("tools") };
-        }
-    };
     let hidden = egui::scroll_area::ScrollBarVisibility::AlwaysHidden;
+    let mut picked = None;
     if vertical {
-        egui::ScrollArea::vertical().id_salt("phone_tool_rail").scroll_bar_visibility(hidden).show(ui, |ui| {
-            ui.vertical(|ui| items(ui));
+        ui.vertical(|ui| {
+            color_chip(app, ui, state);
+            let room = ui.available_height();
+            let scrolled = egui::ScrollArea::vertical().id_salt("phone_tool_rail").scroll_bar_visibility(hidden).max_height(room).show(ui, |ui| {
+                ui.vertical(|ui| tool_tiles(ui, state, current, vec2(64.0, 56.0))).inner
+            });
+            picked = scrolled.inner;
         });
     } else {
-        egui::ScrollArea::horizontal().id_salt("phone_tool_strip").scroll_bar_visibility(hidden).show(ui, |ui| {
-            ui.horizontal(|ui| items(ui));
+        ui.horizontal(|ui| {
+            color_chip(app, ui, state);
+            let room = ui.available_width();
+            let scrolled = egui::ScrollArea::horizontal().id_salt("phone_tool_strip").scroll_bar_visibility(hidden).max_width(room).show(ui, |ui| {
+                ui.horizontal(|ui| tool_tiles(ui, state, current, vec2(60.0, 56.0))).inner
+            });
+            picked = scrolled.inner;
         });
     }
     if let Some(tool) = picked {
@@ -364,14 +382,14 @@ fn menu(app: &mut PhotocraftApp, ctx: &egui::Context, state: &mut PhoneState) {
     let mut chosen: Option<&'static str> = None;
     egui::Area::new(Id::new("phone_menu")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
         let colors = palette(ui);
-        egui::Frame::new().fill(colors.fill).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
+        egui::Frame::new().fill(colors.panel).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
             ui.set_min_size(screen.size() - vec2(24.0, 20.0));
             ui.set_max_size(screen.size() - vec2(24.0, 20.0));
             ui.horizontal(|ui| {
                 if tile(ui, "menu_close", vec2(48.0, 48.0), IconId::new("close"), "", false, true) {
                     state.menu = false;
                 }
-                ui.add(egui::Label::new(egui::RichText::new("Menu").size(20.0).strong()));
+                ui.add(egui::Label::new(egui::RichText::new("Menu").size(20.0).strong().color(colors.text)));
             });
             egui::ScrollArea::vertical().id_salt("phone_menu_scroll").auto_shrink([false, false]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
