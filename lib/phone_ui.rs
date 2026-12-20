@@ -1,5 +1,6 @@
-//! The phone layout: a slim app bar on top, the canvas, and a bottom stack of tool options and a
-//! tool strip. Panels open as bottom sheets and the menus as a full-screen touch menu.
+//! The phone layout. Every bar has a fixed size and the sheets and the menu float over the canvas, so the
+//! canvas never resizes while the person works: an app bar on top, the canvas, tool options and a tool strip
+//! below (a tool rail on the left in landscape).
 use crate::PhotocraftApp;
 use crate::state::Tool;
 use craft::behavior::IconId;
@@ -7,19 +8,20 @@ use craft::ui::contract::Show as _;
 use craft::ui::display::Icon;
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Env;
-use egui::{Align, Align2, Color32, CornerRadius, FontId, Id, Layout, Margin, Rect, Sense, Ui, pos2, vec2};
+use egui::{Align2, Color32, CornerRadius, FontId, Id, Margin, Rect, Sense, Ui, pos2, vec2};
 use serde_json::json;
 
 #[derive(Clone, Default)]
 struct PhoneState {
     menu: bool,
     sheet: Option<&'static str>,
+    sheet_height: f32,
     seen: String,
     seen_at: f64,
 }
 
 struct Palette {
-    fill: Color32,
+    chrome: Color32,
     panel: Color32,
     accent: Color32,
     text: Color32,
@@ -36,7 +38,7 @@ fn palette(ui: &Ui) -> Palette {
     let color = &env.tokens.color;
     let px = |value: [u8; 4]| Color32::from_rgba_unmultiplied(value[0], value[1], value[2], value[3]);
     Palette {
-        fill: px(color.surface.chrome.0),
+        chrome: px(color.surface.chrome.0),
         panel: px(color.surface.panel.0),
         accent: px(color.accent.solid.0),
         text: px(color.text.normal.0),
@@ -77,20 +79,34 @@ fn sheet_tabs() -> [(&'static str, &'static str, &'static str); 8] {
     ]
 }
 
-/// One touch target: an icon over a short label, tinted when selected. Returns whether it was tapped.
+/// A tool's name from its variant: `MagicWand` reads "Magic Wand".
+fn tool_label(tool: Tool) -> String {
+    let name = format!("{tool:?}");
+    let mut label = String::new();
+    for (index, letter) in name.chars().enumerate() {
+        if index > 0 && letter.is_uppercase() {
+            label.push(' ');
+        }
+        label.push(letter);
+    }
+    label
+}
+
+/// One touch target: an icon over a short label, tinted while selected or pressed. True when tapped.
 fn tile(ui: &mut Ui, key: &str, size: egui::Vec2, icon: IconId, label: &str, selected: bool, enabled: bool) -> bool {
     let colors = palette(ui);
+    let side = Env::of(ui).tokens.tokens().size.icon.md;
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let pressed = enabled && ui.input(|input| input.pointer.primary_down()) && ui.rect_contains_pointer(rect);
-    let painter = ui.painter().clone();
-    if selected || pressed {
-        let fill = if pressed { colors.text.gamma_multiply(0.12) } else { colors.accent.gamma_multiply(0.32) };
-        painter.rect_filled(rect.shrink2(vec2(2.0, 3.0)), CornerRadius::same(14), fill);
+    let painter = ui.painter_at(rect);
+    if selected {
+        painter.rect_filled(rect.shrink(3.0), CornerRadius::same(14), colors.accent.gamma_multiply(0.32));
+        let mark = Rect::from_center_size(pos2(rect.center().x, rect.bottom() - 4.0), vec2(18.0, 3.0));
+        painter.rect_filled(mark, CornerRadius::same(2), colors.accent);
     }
     let labelled = !label.is_empty();
-    let icon_top = if labelled { rect.top() + 8.0 } else { rect.center().y - 11.0 };
-    let icon_rect = Rect::from_min_size(pos2(rect.left(), icon_top), vec2(rect.width(), 24.0));
-    ui.scope_builder(egui::UiBuilder::new().max_rect(icon_rect).layout(Layout::top_down(Align::Center)), |ui| {
+    let icon_y = if labelled { rect.top() + 9.0 + side / 2.0 } else { rect.center().y };
+    let icon_rect = Rect::from_center_size(pos2(rect.center().x, icon_y), vec2(side, side));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(icon_rect), |ui| {
         if !enabled {
             ui.set_opacity(0.35);
         }
@@ -98,13 +114,15 @@ fn tile(ui: &mut Ui, key: &str, size: egui::Vec2, icon: IconId, label: &str, sel
     });
     if labelled {
         let ink = if selected { colors.text } else { colors.weak };
-        painter.text(pos2(rect.center().x, rect.bottom() - 11.0), Align2::CENTER_CENTER, label, FontId::proportional(10.5), ink);
+        let galley = painter.layout(label.to_owned(), FontId::proportional(10.5), ink, rect.width() - 6.0);
+        let at = pos2(rect.center().x - galley.size().x / 2.0, icon_rect.bottom() + 4.0);
+        painter.galley(at, galley, ink);
     }
-    if selected {
-        let bar = Rect::from_center_size(pos2(rect.center().x, rect.bottom() - 2.5), vec2(18.0, 3.0));
-        painter.rect_filled(bar, CornerRadius::same(2), colors.accent);
+    let response = ui.interact(rect, ui.id().with(key), if enabled { Sense::click() } else { Sense::hover() });
+    if enabled && response.is_pointer_button_down_on() && !ui.input(|input| input.pointer.is_decidedly_dragging()) {
+        painter.rect_filled(rect.shrink(3.0), CornerRadius::same(14), colors.text.gamma_multiply(0.14));
     }
-    enabled && ui.interact(rect, ui.id().with(key), Sense::click()).clicked()
+    enabled && response.clicked()
 }
 
 fn run(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str) {
@@ -122,6 +140,10 @@ fn store(ctx: &egui::Context, state: PhoneState) {
     ctx.data_mut(|data| data.insert_temp(Id::new("phone_ui_state"), state));
 }
 
+fn toggle_sheet(state: &mut PhoneState, id: &'static str) {
+    state.sheet = if state.sheet == Some(id) { None } else { Some(id) };
+}
+
 pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut Ui, home: bool) {
     let ctx = ui.ctx().clone();
     let mut state = load(&ctx);
@@ -132,40 +154,33 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut Ui, home: bool) {
     let colors = palette(ui);
     let content = ctx.content_rect();
     let wide = content.width() > content.height() * 1.15;
-    let bar_frame = || egui::Frame::new().fill(colors.fill).inner_margin(Margin::symmetric(4, 2));
+    let bar_frame = || egui::Frame::new().fill(colors.chrome).inner_margin(Margin::symmetric(4, 2));
 
     if !home {
         if !wide {
-            egui::Panel::bottom("phone_tools").resizable(false).frame(bar_frame()).show(ui, |ui| {
+            egui::Panel::bottom("phone_tools").resizable(false).exact_size(66.0).frame(bar_frame()).show(ui, |ui| {
                 tool_strip(app, ui, &mut state, false);
             });
         }
-        egui::Panel::bottom("phone_options").resizable(false).frame(bar_frame()).show(ui, |ui| {
-            ui.set_min_height(44.0);
+        egui::Panel::bottom("phone_options").resizable(false).exact_size(50.0).frame(bar_frame()).show(ui, |ui| {
+            ui.shrink_clip_rect(ui.max_rect());
             crate::panels::options_bar(app, ui);
         });
-        if let Some(sheet_id) = state.sheet {
-            let limit = (ctx.content_rect().height() * 0.7).max(240.0);
-            let start = (ctx.content_rect().height() * 0.42).clamp(220.0, limit);
-            let frame = egui::Frame::new()
-                .fill(colors.panel)
-                .stroke(egui::Stroke::new(1.0, colors.line))
-                .corner_radius(CornerRadius { nw: 18, ne: 18, sw: 0, se: 0 })
-                .inner_margin(Margin::symmetric(4, 4));
-            egui::Panel::bottom("phone_sheet").resizable(true).default_size(start).size_range(200.0..=limit).frame(frame).show(ui, |ui| {
-                sheet(app, ui, &mut state, sheet_id);
-            });
-        }
     }
-    egui::Panel::top("phone_top").resizable(false).exact_size(52.0).frame(bar_frame()).show(ui, |ui| {
+    egui::Panel::top("phone_top").resizable(false).exact_size(56.0).frame(bar_frame()).show(ui, |ui| {
         top_bar(app, ui, &mut state, home);
     });
     if !home && wide {
-        egui::Panel::left("phone_rail").resizable(false).exact_size(68.0).frame(bar_frame()).show(ui, |ui| {
+        egui::Panel::left("phone_rail").resizable(false).exact_size(72.0).frame(bar_frame()).show(ui, |ui| {
             tool_strip(app, ui, &mut state, true);
         });
     }
+    let canvas = ui.available_rect_before_wrap();
     crate::canvas::document_area(app, ui);
+
+    if !home && let Some(sheet_id) = state.sheet {
+        sheet(app, &ctx, &mut state, sheet_id, canvas);
+    }
     toast(app, &ctx, &mut state);
     if state.menu {
         menu(app, &ctx, &mut state);
@@ -180,14 +195,14 @@ fn top_bar(app: &mut PhotocraftApp, ui: &mut Ui, state: &mut PhoneState, home: b
     let can_redo = crate::menus::is_enabled(app, "edit.redo");
     let title = crate::panels::title_bar::title_text(app);
     let ink = palette(ui).text;
-    let right_slots = if home { 0.0 } else { 4.0 };
-    let title_width = (ui.available_width() - 48.0 - right_slots * 46.0 - 8.0).max(40.0);
+    let right = if home { 0.0 } else { 4.0 * 46.0 };
+    let title_width = (ui.available_width() - 48.0 - right - 8.0).max(40.0);
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
     ui.horizontal_centered(|ui| {
         if tile(ui, "menu", vec2(48.0, 48.0), IconId::new("menu"), "", state.menu, true) {
             state.menu = !state.menu;
         }
-        ui.allocate_ui_with_layout(vec2(title_width, 48.0), Layout::left_to_right(Align::Center), |ui| {
+        ui.allocate_ui_with_layout(vec2(title_width, 48.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.add(egui::Label::new(egui::RichText::new(title).size(16.0).strong().color(ink)).truncate());
         });
         if home {
@@ -200,22 +215,22 @@ fn top_bar(app: &mut PhotocraftApp, ui: &mut Ui, state: &mut PhoneState, home: b
             run(app, &ctx, "edit.redo");
         }
         if tile(ui, "layers", vec2(46.0, 48.0), IconId::new("layers"), "", state.sheet == Some("layers"), has_doc) {
-            state.sheet = if state.sheet == Some("layers") { None } else { Some("layers") };
+            toggle_sheet(state, "layers");
         }
-        let share = crate::export_dialog::share_supported();
-        let command = if share { "file.export.shareJpg" } else { "file.export.quickExportAsPng" };
+        let command = if crate::export_dialog::share_supported() { "file.export.shareJpg" } else { "file.export.quickExportAsPng" };
         if tile(ui, "export", vec2(46.0, 48.0), IconId::new("export"), "", false, has_doc) {
             run(app, &ctx, command);
         }
     });
 }
 
-fn color_chip(app: &PhotocraftApp, ui: &mut Ui, state: &mut PhoneState) {
+/// Foreground over background colour; tapping it opens the Color sheet.
+fn color_chip(app: &PhotocraftApp, ui: &mut Ui, state: &mut PhoneState, size: egui::Vec2) {
     let to_color = |c: [f32; 4]| Color32::from_rgb((c[0] * 255.0).round() as u8, (c[1] * 255.0).round() as u8, (c[2] * 255.0).round() as u8);
     let tools = &app.session.tools;
     let line = palette(ui).line;
-    let painter = ui.painter().clone();
-    let (rect, _) = ui.allocate_exact_size(vec2(60.0, 56.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let painter = ui.painter_at(rect);
     let back = Rect::from_center_size(rect.center() + vec2(8.0, 6.0), vec2(22.0, 22.0));
     painter.rect_filled(back, CornerRadius::same(5), to_color(tools.background));
     painter.rect_stroke(back, CornerRadius::same(5), egui::Stroke::new(1.0, line), egui::StrokeKind::Inside);
@@ -223,7 +238,7 @@ fn color_chip(app: &PhotocraftApp, ui: &mut Ui, state: &mut PhoneState) {
     painter.circle_filled(front, 12.0, to_color(tools.foreground));
     painter.circle_stroke(front, 12.0, egui::Stroke::new(1.5, line));
     if ui.interact(rect, ui.id().with("color_chip"), Sense::click()).clicked() {
-        state.sheet = if state.sheet == Some("color") { None } else { Some("color") };
+        toggle_sheet(state, "color");
     }
 }
 
@@ -236,7 +251,7 @@ fn tool_tiles(ui: &mut Ui, state: &mut PhoneState, current: Tool, size: egui::Ve
         }
     }
     if tile(ui, "all_tools", size, IconId::new("more"), "All", state.sheet == Some("tools"), true) {
-        state.sheet = if state.sheet == Some("tools") { None } else { Some("tools") };
+        toggle_sheet(state, "tools");
     }
     picked
 }
@@ -247,19 +262,19 @@ fn tool_strip(app: &mut PhotocraftApp, ui: &mut Ui, state: &mut PhoneState, vert
     let mut picked = None;
     if vertical {
         ui.vertical(|ui| {
-            color_chip(app, ui, state);
+            color_chip(app, ui, state, vec2(64.0, 56.0));
             let room = ui.available_height();
             let scrolled = egui::ScrollArea::vertical().id_salt("phone_tool_rail").scroll_bar_visibility(hidden).max_height(room).show(ui, |ui| {
-                ui.vertical(|ui| tool_tiles(ui, state, current, vec2(64.0, 56.0))).inner
+                ui.vertical(|ui| tool_tiles(ui, state, current, vec2(64.0, 60.0))).inner
             });
             picked = scrolled.inner;
         });
     } else {
         ui.horizontal(|ui| {
-            color_chip(app, ui, state);
+            color_chip(app, ui, state, vec2(60.0, 60.0));
             let room = ui.available_width();
             let scrolled = egui::ScrollArea::horizontal().id_salt("phone_tool_strip").scroll_bar_visibility(hidden).max_width(room).show(ui, |ui| {
-                ui.horizontal(|ui| tool_tiles(ui, state, current, vec2(60.0, 56.0))).inner
+                ui.horizontal(|ui| tool_tiles(ui, state, current, vec2(60.0, 60.0))).inner
             });
             picked = scrolled.inner;
         });
@@ -269,38 +284,87 @@ fn tool_strip(app: &mut PhotocraftApp, ui: &mut Ui, state: &mut PhoneState, vert
     }
 }
 
-fn sheet(app: &mut PhotocraftApp, ui: &mut Ui, state: &mut PhoneState, sheet_id: &'static str) {
-    let colors = palette(ui);
-    ui.vertical_centered(|ui| {
-        let (rect, _) = ui.allocate_exact_size(vec2(44.0, 8.0), Sense::hover());
-        ui.painter().rect_filled(Rect::from_center_size(rect.center(), vec2(40.0, 4.0)), CornerRadius::same(2), colors.line);
-    });
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        let tabs_width = (ui.available_width() - 52.0).max(60.0);
-        ui.allocate_ui(vec2(tabs_width, 54.0), |ui| {
-            egui::ScrollArea::horizontal().id_salt("phone_sheet_tabs").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    for (id, icon, label) in sheet_tabs() {
-                        if tile(ui, id, vec2(62.0, 52.0), IconId::new(icon), label, sheet_id == id, true) {
-                            state.sheet = Some(id);
-                        }
-                    }
+/// A bottom sheet floating over the canvas: a drag handle, the panel tabs and the panel itself.
+fn sheet(app: &mut PhotocraftApp, ctx: &egui::Context, state: &mut PhoneState, sheet_id: &'static str, canvas: Rect) {
+    let limit = (canvas.height() * 0.85).max(240.0);
+    if state.sheet_height <= 0.0 {
+        state.sheet_height = canvas.height() * 0.5;
+    }
+    state.sheet_height = state.sheet_height.clamp(220.0, limit);
+    let height = state.sheet_height;
+    let margin = 6.0;
+    let frame_size = vec2(canvas.width(), height);
+    let inner_size = frame_size - vec2(2.0 * margin, 2.0 * margin);
+    let origin = pos2(canvas.left(), canvas.bottom() - height);
+    egui::Area::new(Id::new("phone_sheet")).order(egui::Order::Foreground).fixed_pos(origin).constrain(false).show(ctx, |ui| {
+        let colors = palette(ui);
+        let frame = egui::Frame::new()
+            .fill(colors.panel)
+            .stroke(egui::Stroke::new(1.0, colors.line))
+            .corner_radius(CornerRadius { nw: 18, ne: 18, sw: 0, se: 0 })
+            .inner_margin(Margin::same(margin as i8));
+        frame.show(ui, |ui| {
+            ui.set_min_size(inner_size);
+            ui.set_max_size(inner_size);
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            let (handle, response) = ui.allocate_exact_size(vec2(inner_size.x, 22.0), Sense::drag());
+            ui.painter().rect_filled(Rect::from_center_size(handle.center(), vec2(40.0, 4.0)), CornerRadius::same(2), colors.line);
+            if response.dragged() {
+                state.sheet_height = (height - response.drag_delta().y).clamp(220.0, limit);
+            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let tabs_width = (inner_size.x - 52.0).max(60.0);
+                ui.allocate_ui(vec2(tabs_width, 56.0), |ui| {
+                    egui::ScrollArea::horizontal().id_salt("phone_sheet_tabs").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            for (id, icon, label) in sheet_tabs() {
+                                if tile(ui, id, vec2(62.0, 54.0), IconId::new(icon), label, sheet_id == id, true) {
+                                    state.sheet = Some(id);
+                                }
+                            }
+                        });
+                    });
                 });
+                if tile(ui, "sheet_close", vec2(48.0, 54.0), IconId::new("chevron_down"), "", false, true) {
+                    state.sheet = None;
+                }
+            });
+            let room = vec2(inner_size.x, (inner_size.y - 22.0 - 56.0).max(40.0));
+            ui.allocate_ui(room, |ui| {
+                ui.shrink_clip_rect(ui.max_rect());
+                if sheet_id == "tools" {
+                    all_tools(app, ui, room.y);
+                } else {
+                    crate::panel_docking::body(app, ui, sheet_id);
+                }
             });
         });
-        if tile(ui, "sheet_close", vec2(48.0, 52.0), IconId::new("chevron_down"), "", false, true) {
-            state.sheet = None;
+    });
+}
+
+/// Every tool as a grid of tiles, for the ones the quick strip leaves out.
+fn all_tools(app: &mut PhotocraftApp, ui: &mut Ui, room: f32) {
+    let current = crate::tool_memory::selected(app);
+    let columns = ((ui.available_width() / 76.0).floor() as usize).max(3);
+    let width = ((ui.available_width() - 4.0 * (columns as f32 - 1.0)) / columns as f32).floor();
+    let mut picked = None;
+    egui::ScrollArea::vertical().id_salt("phone_all_tools").max_height(room).auto_shrink([false, false]).show(ui, |ui| {
+        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+        for row in Tool::ALL.chunks(columns) {
+            ui.horizontal(|ui| {
+                for tool in row {
+                    let label = tool_label(*tool);
+                    if tile(ui, &label, vec2(width, 72.0), crate::icons::tool_icon(*tool), &label, current == *tool, true) {
+                        picked = Some(*tool);
+                    }
+                }
+            });
         }
     });
-    ui.add_space(2.0);
-    if sheet_id == "tools" {
-        egui::ScrollArea::vertical().id_salt("phone_all_tools").auto_shrink([false, false]).show(ui, |ui| {
-            crate::panels::toolbar(app, ui);
-        });
-    } else {
-        crate::panel_docking::body(app, ui, sheet_id);
+    if let Some(tool) = picked {
+        crate::tool_memory::select(app, tool);
     }
 }
 
@@ -316,10 +380,11 @@ fn toast(app: &PhotocraftApp, ctx: &egui::Context, state: &mut PhoneState) {
     ctx.request_repaint_after(std::time::Duration::from_millis(500));
     let failed = app.ui.status_error;
     let message = state.seen.clone();
+    let width = ctx.content_rect().width() - 48.0;
     egui::Area::new(Id::new("phone_toast")).order(egui::Order::Tooltip).anchor(Align2::CENTER_TOP, vec2(0.0, 64.0)).interactable(false).show(ctx, |ui| {
         let fill = if failed { Color32::from_rgb(150, 40, 40) } else { Color32::from_rgb(40, 40, 46) };
         egui::Frame::new().fill(fill).corner_radius(CornerRadius::same(16)).inner_margin(Margin::symmetric(14, 8)).show(ui, |ui| {
-            ui.set_max_width(ctx.content_rect().width() - 48.0);
+            ui.set_max_width(width);
             ui.add(egui::Label::new(egui::RichText::new(message).color(Color32::WHITE).size(13.5)));
         });
     });
